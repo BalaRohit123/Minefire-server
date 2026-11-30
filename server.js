@@ -104,8 +104,8 @@ function randomCode() {
   return s;
 }
 
-function makeRoom(code, quick) {
-  const r = { code, quick, phase: 'lobby', players: new Map(), startAt: 0, firstJoinAt: Date.now(), playingSince: 0, overAt: 0 };
+function makeRoom(code, quick, mode) {
+  const r = { code, quick, mode, max: mode === 'cs' ? 8 : MAX_PLAYERS, phase: 'lobby', players: new Map(), startAt: 0, firstJoinAt: Date.now(), playingSince: 0, overAt: 0 };
   rooms.set(code, r);
   return r;
 }
@@ -116,13 +116,23 @@ function broadcast(room, obj) {
 }
 
 function playerList(room) {
-  return [...room.players.values()].map(p => ({ id: p.id, name: p.name, skin: p.skin, look: p.look }));
+  return [...room.players.values()].map(p => ({ id: p.id, name: p.name, skin: p.skin, look: p.look, team: p.team }));
 }
 
 function alive(room) {
   let n = 0;
   for (const p of room.players.values()) if (p.hp > 0) n++;
   return n;
+}
+
+/** Free-for-all: one player left. Clash Squad: only one team still has someone alive. */
+function finished(room) {
+  if (room.mode === 'cs') {
+    const t = new Set();
+    for (const p of room.players.values()) if (p.hp > 0) t.add(p.team);
+    return t.size <= 1;
+  }
+  return alive(room) <= 1;
 }
 
 function spawnFor(idx, total) {
@@ -136,11 +146,19 @@ function startMatch(room) {
   room.playingSince = Date.now();
   let i = 0;
   const total = room.players.size;
+  const teamIdx = [0, 0], teamN = [0, 0];
+  if (room.mode === 'cs') for (const p of room.players.values()) teamN[p.team]++;
   for (const p of room.players.values()) {
-    const s = spawnFor(i++, total);
+    let s;
+    if (room.mode === 'cs') {   // each team spawns together on its own side of the map
+      const k = teamIdx[p.team]++;
+      const a = (p.team === 0 ? 0 : Math.PI) + (k - (teamN[p.team] - 1) / 2) * 0.22;
+      const x = Math.cos(a) * 55, z = Math.sin(a) * 55;
+      s = { x, z, yaw: Math.atan2(-x, z) };
+    } else s = spawnFor(i++, total);
     p.x = s.x; p.z = s.z; p.yaw = s.yaw; p.hp = MAX_HP; p.meds = 3; p.kills = 0;
     p.lastPos = Date.now(); p.budget = 600; p.budgetAt = Date.now();
-    p.conn.send({ t: 'start', x: s.x, z: s.z, yaw: s.yaw, n: total });
+    p.conn.send({ t: 'start', x: s.x, z: s.z, yaw: s.yaw, n: total, team: p.team, mode: room.mode });
   }
   broadcast(room, { t: 'players', list: playerList(room) });
 }
@@ -149,9 +167,9 @@ function endMatch(room) {
   if (room.phase === 'over') return;
   room.phase = 'over';
   room.overAt = Date.now();
-  let winner = 0;
-  for (const p of room.players.values()) if (p.hp > 0) winner = p.id;
-  broadcast(room, { t: 'over', winner });
+  let winner = 0, team = -1;
+  for (const p of room.players.values()) if (p.hp > 0) { winner = p.id; team = p.team; }
+  broadcast(room, { t: 'over', winner, team: room.mode === 'cs' ? team : -1 });
 }
 
 function removePlayer(room, p) {
@@ -159,7 +177,7 @@ function removePlayer(room, p) {
   if (room.players.size === 0) { rooms.delete(room.code); return; }
   if (room.phase === 'playing') {
     broadcast(room, { t: 'left', id: p.id });
-    if (alive(room) <= 1 && Date.now() - room.playingSince > 4000) endMatch(room);
+    if (finished(room) && Date.now() - room.playingSince > 4000) endMatch(room);
   } else if (room.phase === 'lobby') {
     broadcast(room, { t: 'players', list: playerList(room) });
   }
@@ -169,6 +187,7 @@ function handleHit(room, p, m) {
   if (room.phase !== 'playing' || p.hp <= 0) return;
   const v = room.players.get(m.to | 0);
   if (!v || v === p || v.hp <= 0) return;
+  if (room.mode === 'cs' && v.team === p.team) return;   // no friendly fire
   let dmg = +m.dmg;
   if (!(dmg > 0)) return;
   if (dmg > 400) dmg = 400;                         // several shots are added up client-side
@@ -186,7 +205,7 @@ function handleHit(room, p, m) {
     v.hp = 0;
     p.kills++;
     broadcast(room, { t: 'kill', killer: p.id, victim: v.id, kn: p.name, vn: v.name });
-    if (alive(room) <= 1 && now - room.playingSince > 4000) endMatch(room);
+    if (finished(room) && now - room.playingSince > 4000) endMatch(room);
   }
 }
 
@@ -196,33 +215,39 @@ function onMessage(conn, state, text) {
   if (m.t === 'join' && !state.player) {
     const name = String(m.name || 'Player').replace(/[^\w \-]/g, '').slice(0, 16) || 'Player';
     let room = null;
+    const mode = m.mode === 'cs' ? 'cs' : 'br';
     if (m.quick || !m.room) {
-      for (const r of rooms.values()) if (r.quick && r.phase === 'lobby' && r.players.size < MAX_PLAYERS) { room = r; break; }
+      for (const r of rooms.values()) if (r.quick && r.mode === mode && r.phase === 'lobby' && r.players.size < r.max) { room = r; break; }
       if (!room) {
         if (rooms.size >= MAX_ROOMS) return conn.send({ t: 'error', msg: 'Server is full. Try again later.' });
-        room = makeRoom('Q' + randomCode().slice(0, 5), true);
+        room = makeRoom('Q' + randomCode().slice(0, 5), true, mode);
       }
     } else {
       const code = String(m.room).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
       room = rooms.get(code);
       if (!room) {
         if (rooms.size >= MAX_ROOMS) return conn.send({ t: 'error', msg: 'Server is full. Try again later.' });
-        room = makeRoom(code, false);
+        room = makeRoom(code, false, mode);
       }
     }
     if (room.phase !== 'lobby') return conn.send({ t: 'error', msg: 'That match already started. Wait for the next one.' });
-    if (room.players.size >= MAX_PLAYERS) return conn.send({ t: 'error', msg: 'Match is full (50 players).' });
+    if (room.players.size >= room.max) return conn.send({ t: 'error', msg: 'Match is full (' + room.max + ' players).' });
     const p = { id: nextId++, conn, name, skin: (m.skin | 0) & 3, look: Math.max(0, m.look | 0) % 1000, x: 0, z: 0, yaw: 0, hp: MAX_HP, kills: 0, meds: 3, lastPos: 0, budget: 600, budgetAt: Date.now() };
+    if (room.mode === 'cs') {   // balance the two teams
+      let a = 0, b = 0;
+      for (const q of room.players.values()) { if (q.team === 0) a++; else b++; }
+      p.team = a <= b ? 0 : 1;
+    } else p.team = -1;
     room.players.set(p.id, p);
     state.player = p; state.room = room;
-    conn.send({ t: 'welcome', id: p.id, room: room.code });
+    conn.send({ t: 'welcome', id: p.id, room: room.code, team: p.team, mode: room.mode, max: room.max });
     const n = room.players.size;
     if (n >= 2) {
       const wait = room.quick ? 20000 : 8000;
       if (room.quick) { if (!room.startAt) room.startAt = Date.now() + wait; }
       else room.startAt = Math.min(Date.now() + wait, room.firstJoinAt + 40000);
     }
-    if (n >= MAX_PLAYERS) room.startAt = Date.now() + 500;
+    if (n >= room.max) room.startAt = Date.now() + 500;
     broadcast(room, { t: 'players', list: playerList(room) });
     return;
   }
@@ -257,7 +282,9 @@ setInterval(() => {
       const n = room.players.size;
       if (n >= 2 && room.startAt && now >= room.startAt) { startMatch(room); continue; }
       const left = n >= 2 && room.startAt ? Math.max(0, Math.ceil((room.startAt - now) / 1000)) : -1;
-      broadcast(room, { t: 'lobby', n, left });
+      broadcast(room, { t: 'lobby', n, left, max: room.max });
+    } else if (room.phase === 'playing') {
+      if (finished(room) && now - room.playingSince > 4000) endMatch(room);   // also ends a match whose last kill came in the first seconds
     } else if (room.phase === 'over' && now - room.overAt > 8000) {
       for (const p of room.players.values()) p.conn.close();
       rooms.delete(room.code);
