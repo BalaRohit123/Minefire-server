@@ -1,0 +1,8 @@
+{
+  "name": "minefire-server",
+  "version": "1.0.0",
+  "description": "MINE-FIRE live match server (zero dependencies, Node 18+)",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}
