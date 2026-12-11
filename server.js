@@ -11,7 +11,8 @@ const crypto = require('crypto');
 const PORT = process.env.PORT || 8080;
 const MAX_PLAYERS = 50;
 const MAX_HP = 200;
-const HALF = 80;
+const HALF = 80;          // Clash Squad arena
+const HALF_BR = 500;      // Battle Royale land: 1000 m x 1000 m
 const SNAP_MS = 125;           // 8 snapshots per second
 const NEAR = 90;               // metres: players farther than this are sent at a lower rate
 const MAX_ROOMS = 400;
@@ -144,6 +145,8 @@ function spawnFor(idx, total) {
 function startMatch(room) {
   room.phase = 'playing';
   room.playingSince = Date.now();
+  room.zoneX = (Math.random() * 2 - 1) * 140;   // storm circle centre (Battle Royale)
+  room.zoneZ = (Math.random() * 2 - 1) * 140;
   let i = 0;
   const total = room.players.size;
   const teamIdx = [0, 0], teamN = [0, 0];
@@ -156,9 +159,9 @@ function startMatch(room) {
       const x = Math.cos(a) * 55, z = Math.sin(a) * 55;
       s = { x, z, yaw: Math.atan2(-x, z) };
     } else s = spawnFor(i++, total);
-    p.x = s.x; p.z = s.z; p.yaw = s.yaw; p.hp = MAX_HP; p.meds = 3; p.kills = 0;
+    p.x = s.x; p.z = s.z; p.yaw = s.yaw; p.hp = MAX_HP; p.meds = 3; p.kills = 0; p.alt = 0;
     p.lastPos = Date.now(); p.budget = 600; p.budgetAt = Date.now();
-    p.conn.send({ t: 'start', x: s.x, z: s.z, yaw: s.yaw, n: total, team: p.team, mode: room.mode });
+    p.conn.send({ t: 'start', x: s.x, z: s.z, yaw: s.yaw, n: total, team: p.team, mode: room.mode, zx: room.zoneX || 0, zz: room.zoneZ || 0 });
   }
   broadcast(room, { t: 'players', list: playerList(room) });
 }
@@ -188,6 +191,7 @@ function handleHit(room, p, m) {
   const v = room.players.get(m.to | 0);
   if (!v || v === p || v.hp <= 0) return;
   if (room.mode === 'cs' && v.team === p.team) return;   // no friendly fire
+  if ((p.alt || 0) > 4 || (v.alt || 0) > 4) return;       // nobody can shoot or be shot in the air
   let dmg = +m.dmg;
   if (!(dmg > 0)) return;
   if (dmg > 400) dmg = 400;                         // several shots are added up client-side
@@ -258,11 +262,14 @@ function onMessage(conn, state, text) {
     const dt = Math.max(0.05, (now - p.lastPos) / 1000);
     let x = +m.x, z = +m.z;
     if (!isFinite(x) || !isFinite(z)) return;
-    x = Math.max(-HALF - 2, Math.min(HALF + 2, x));
-    z = Math.max(-HALF - 2, Math.min(HALF + 2, z));
+    const H = room.mode === 'br' ? HALF_BR : HALF;
+    x = Math.max(-H - 2, Math.min(H + 2, x));
+    z = Math.max(-H - 2, Math.min(H + 2, z));
+    const alt = Math.max(0, Math.min(400, +m.a || 0));
+    const air = alt > 4 || (p.alt || 0) > 4;   // plane, free fall and parachute are much faster than running
     const d = Math.hypot(x - p.x, z - p.z), maxD = 14 * dt + 2;   // nobody runs faster than about 14 m/s
-    if (d > maxD) { x = p.x + (x - p.x) / d * maxD; z = p.z + (z - p.z) / d * maxD; }
-    p.x = x; p.z = z; p.yaw = +m.yaw || 0; p.lastPos = now;
+    if (!air && d > maxD) { x = p.x + (x - p.x) / d * maxD; z = p.z + (z - p.z) / d * maxD; }
+    p.x = x; p.z = z; p.alt = alt; p.yaw = +m.yaw || 0; p.lastPos = now;
   } else if (m.t === 'hit') {
     handleHit(room, p, m);
   } else if (m.t === 'heal' && room.phase === 'playing' && p.hp > 0 && p.meds > 0) {
@@ -270,6 +277,22 @@ function onMessage(conn, state, text) {
     p.hp = Math.min(MAX_HP, p.hp + 80);
   } else if (m.t === 'leave') {
     conn.close();
+  }
+}
+
+/** Battle Royale storm: same circle formula as the game client. Standing outside it costs health every second. */
+function stormTick(room, now) {
+  if (room.mode !== 'br') return;
+  const t = (now - room.playingSince) / 1000;
+  const k = Math.min(1, Math.max(0, (t - 120) / 600));
+  const R0 = HALF_BR * 1.5;
+  const r = R0 + (30 - R0) * k;
+  const dmg = 4 + 8 * k;
+  for (const v of room.players.values()) {
+    if (v.hp <= 0 || (v.alt || 0) > 4) continue;
+    if (Math.hypot(v.x - room.zoneX, v.z - room.zoneZ) <= r) continue;
+    v.hp -= dmg;
+    if (v.hp <= 0) { v.hp = 0; broadcast(room, { t: 'kill', killer: 0, victim: v.id, kn: 'The storm', vn: v.name }); }
   }
 }
 
@@ -284,6 +307,7 @@ setInterval(() => {
       const left = n >= 2 && room.startAt ? Math.max(0, Math.ceil((room.startAt - now) / 1000)) : -1;
       broadcast(room, { t: 'lobby', n, left, max: room.max });
     } else if (room.phase === 'playing') {
+      stormTick(room, now);
       if (finished(room) && now - room.playingSince > 4000) endMatch(room);   // also ends a match whose last kill came in the first seconds
     } else if (room.phase === 'over' && now - room.overAt > 8000) {
       for (const p of room.players.values()) p.conn.close();
@@ -301,7 +325,7 @@ setInterval(() => {
       for (const o of list) {
         if (o === me) continue;
         if (list.length > 12 && Math.hypot(o.x - me.x, o.z - me.z) > NEAR && (room.tick | 0) % 4 !== 0) continue;   // far players: 2 updates a second
-        out.push([o.id, Math.round(o.x * 10), Math.round(o.z * 10), Math.round(o.yaw * 100), Math.round(o.hp)]);
+        out.push([o.id, Math.round(o.x * 10), Math.round(o.z * 10), Math.round(o.yaw * 100), Math.round(o.hp), Math.round(o.alt || 0)]);
       }
       me.conn.send({ t: 'snap', hp: Math.round(me.hp), k: me.kills, a: alive(room), p: out });
     }
