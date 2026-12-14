@@ -275,6 +275,12 @@ function onMessage(conn, state, text) {
   } else if (m.t === 'heal' && room.phase === 'playing' && p.hp > 0 && p.meds > 0) {
     p.meds--;
     p.hp = Math.min(MAX_HP, p.hp + 80);
+  } else if (m.t === 'emote' && room.phase === 'playing' && p.hp > 0) {
+    const e = m.e | 0;   // emotes are only a look: wave, dance, victory, salute, spin
+    if (e >= 0 && e <= 4 && Date.now() - (p.lastEmote || 0) > 1500) {
+      p.lastEmote = Date.now();
+      broadcast(room, { t: 'emote', id: p.id, e });
+    }
   } else if (m.t === 'leave') {
     conn.close();
   }
@@ -284,7 +290,7 @@ function onMessage(conn, state, text) {
 function stormTick(room, now) {
   if (room.mode !== 'br') return;
   const t = (now - room.playingSince) / 1000;
-  const k = Math.min(1, Math.max(0, (t - 120) / 600));
+  const k = Math.min(1, Math.max(0, (t - 45) / 210));   // same numbers as STORM_DELAY / STORM_TIME in GameWorld.kt
   const R0 = HALF_BR * 1.5;
   const r = R0 + (30 - R0) * k;
   const dmg = 4 + 8 * k;
