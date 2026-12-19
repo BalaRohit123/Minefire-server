@@ -236,7 +236,7 @@ function onMessage(conn, state, text) {
     }
     if (room.phase !== 'lobby') return conn.send({ t: 'error', msg: 'That match already started. Wait for the next one.' });
     if (room.players.size >= room.max) return conn.send({ t: 'error', msg: 'Match is full (' + room.max + ' players).' });
-    const p = { id: nextId++, conn, name, skin: (m.skin | 0) & 3, look: Math.max(0, m.look | 0) % 1000, x: 0, z: 0, yaw: 0, hp: MAX_HP, kills: 0, meds: 3, lastPos: 0, budget: 600, budgetAt: Date.now() };
+    const p = { id: nextId++, conn, name, skin: (m.skin | 0) & 3, look: Math.max(0, m.look | 0) % 10000, x: 0, z: 0, yaw: 0, hp: MAX_HP, kills: 0, meds: 3, lastPos: 0, budget: 600, budgetAt: Date.now() };
     if (room.mode === 'cs') {   // balance the two teams
       let a = 0, b = 0;
       for (const q of room.players.values()) { if (q.team === 0) a++; else b++; }
@@ -276,8 +276,8 @@ function onMessage(conn, state, text) {
     p.meds--;
     p.hp = Math.min(MAX_HP, p.hp + 80);
   } else if (m.t === 'emote' && room.phase === 'playing' && p.hp > 0) {
-    const e = m.e | 0;   // emotes are only a look: wave, dance, victory, salute, spin
-    if (e >= 0 && e <= 4 && Date.now() - (p.lastEmote || 0) > 1500) {
+    const e = m.e | 0;   // emotes are only a look (15 of them: wave, dance, victory ... lie down)
+    if (e >= 0 && e <= 14 && Date.now() - (p.lastEmote || 0) > 1500) {
       p.lastEmote = Date.now();
       broadcast(room, { t: 'emote', id: p.id, e });
     }
