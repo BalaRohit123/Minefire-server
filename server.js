@@ -8,6 +8,9 @@
  * Version 2 (Stage 8) adds: custom room rules (hp, medkits, storm speed, friendly fire, player limit),
  * Clash Squad team balancing, teammate revival, spectator slots and match / team statistics.
  * Everything is backward compatible: an old app simply sends no rules and plays with the defaults.
+ *
+ * Version 3 (Stage 10) adds: a second look number (look2) for hair, shoes, neck, gloves, mask and backpack. It is only passed on
+ * to the other players of the match. An old app sends none and shows up with look2 = 0.
  */
 const http = require('http');
 const crypto = require('crypto');
@@ -20,7 +23,7 @@ const HALF_BR = 500;      // Battle Royale land: 1000 m x 1000 m
 const SNAP_MS = 125;           // 8 snapshots per second
 const NEAR = 90;               // metres: players farther than this are sent at a lower rate
 const MAX_ROOMS = 400;
-const VERSION = 2;
+const VERSION = 3;
 const REVIVE_HP = 100;         // health of a revived player (never more than the room's max health)
 const REVIVE_SECS = 3;         // a teammate has to stay next to the body this long
 const REVIVE_RANGE = 5;        // metres
@@ -189,7 +192,7 @@ function statsOf(room) {
 }
 
 function playerList(room) {
-  return [...room.players.values()].map(p => ({ id: p.id, name: p.name, skin: p.skin, look: p.look, team: p.team }));
+  return [...room.players.values()].map(p => ({ id: p.id, name: p.name, skin: p.skin, look: p.look, look2: p.look2 | 0, team: p.team }));
 }
 
 function alive(room) {
@@ -376,7 +379,7 @@ function onMessage(conn, state, text) {
     if (room.phase !== 'lobby') return conn.send({ t: 'error', msg: 'That match already started. Wait for the next one.' });
     if (room.players.size >= room.max) return conn.send({ t: 'error', msg: 'Match is full (' + room.max + ' players).' });
     const p = {
-      id: nextId++, conn, name, skin: (m.skin | 0) & 3, look: Math.max(0, m.look | 0) % 10000, x: 0, z: 0, yaw: 0,
+      id: nextId++, conn, name, skin: (m.skin | 0) & 3, look: Math.max(0, m.look | 0) % 10000, look2: Math.max(0, m.look2 | 0) % 180000, x: 0, z: 0, yaw: 0,
       hp: room.rules.hp, kills: 0, dmg: 0, rev: 0, revived: false, rv: null, meds: room.rules.meds, lastPos: 0, budget: 600, budgetAt: Date.now(),
       v2: (m.v | 0) >= 2
     };
